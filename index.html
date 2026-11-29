@@ -4495,6 +4495,374 @@
       startHeroCanvas();
       switchTourSlide(0);
     };
+
+    // =====================================================================
+    // SINGLE ACTIVE SESSION LOCK MECHANISM (1 ID = 1 ACTIVE USER AT A TIME)
+    // =====================================================================
+    const ACTIVE_SESSIONS_KEY = 'NEXUS_ACTIVE_SESSION_LOCKS_V1';
+    const TAB_INSTANCE_ID = 'TAB-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+
+    function getActiveLocks() {
+      try {
+        return JSON.parse(localStorage.getItem(ACTIVE_SESSIONS_KEY) || '{}');
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function setActiveLocks(locks) {
+      localStorage.setItem(ACTIVE_SESSIONS_KEY, JSON.stringify(locks));
+    }
+
+    // Check if ID is already logged in somewhere else (with 15-sec heartbeat check)
+    function isAccountLockedByAnother(username) {
+      const locks = getActiveLocks();
+      const record = locks[username.toLowerCase()];
+      if (!record) return false;
+      const isFresh = (Date.now() - record.lastSeen) < 15000; // 15 seconds active window
+      return isFresh && record.tabId !== TAB_INSTANCE_ID;
+    }
+
+    function claimAccountLock(username) {
+      const locks = getActiveLocks();
+      locks[username.toLowerCase()] = {
+        tabId: TAB_INSTANCE_ID,
+        lastSeen: Date.now()
+      };
+      setActiveLocks(locks);
+    }
+
+    function releaseAccountLock(username) {
+      if (!username) return;
+      const locks = getActiveLocks();
+      const key = username.toLowerCase();
+      if (locks[key] && locks[key].tabId === TAB_INSTANCE_ID) {
+        delete locks[key];
+        setActiveLocks(locks);
+      }
+    }
+
+    // Override Executive & Staff Login to enforce 1-User Lock
+    const _origExecLogin = submitExecutiveLogin;
+    submitExecutiveLogin = function (e) {
+      e.preventDefault();
+      const u = document.getElementById('execUser').value.trim().toLowerCase();
+      if (isAccountLockedByAnother(u)) {
+        playTone('warn');
+        notify('Access Denied: This Executive ID is already active in another session!', 'error');
+        return;
+      }
+      _origExecLogin(e);
+      if (currentUser) claimAccountLock(currentUser.username);
+    };
+
+    const _origStaffLogin = submitStaffRoleLogin;
+    submitStaffRoleLogin = function (e) {
+      e.preventDefault();
+      const u = document.getElementById('staffLoginUser').value.trim().toLowerCase();
+      if (isAccountLockedByAnother(u)) {
+        playTone('warn');
+        notify('Access Denied: This ID is already logged in by another user!', 'error');
+        return;
+      }
+      _origStaffLogin(e);
+      if (currentUser) claimAccountLock(currentUser.username);
+    };
+
+    // Release Lock on Sign Out or Tab Close
+    const _origSignOut = signOutWorkspace;
+    signOutWorkspace = function () {
+      if (currentUser) releaseAccountLock(currentUser.username);
+      _origSignOut();
+    };
+
+    window.addEventListener('beforeunload', () => {
+      if (currentUser) releaseAccountLock(currentUser.username);
+    });
+
+    // Keep session heartbeat alive every 4 seconds while logged in
+    setInterval(() => {
+      if (currentUser) {
+        claimAccountLock(currentUser.username);
+      }
+    }, 4000);
+
+    // Real-time Cross-Tab Lock Enforcement
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === ACTIVE_SESSIONS_KEY && currentUser) {
+        const locks = getActiveLocks();
+        const myLock = locks[currentUser.username.toLowerCase()];
+        if (myLock && myLock.tabId !== TAB_INSTANCE_ID) {
+          currentUser = null;
+          document.getElementById('workspaceShell').classList.add('hidden');
+          document.getElementById('landingView').classList.remove('hidden');
+          notify('Session closed: Account opened elsewhere.', 'error');
+        }
+      }
+    });
+
+
+    // =====================================================================
+    // ENTERPRISE SESSION LOCK, 60s AFK AUTO-LOGOUT & ANTI-THEFT SHIELD
+    // =====================================================================
+    const ACTIVE_SESSIONS_KEY = 'NEXUS_ACTIVE_SESSION_LOCKS_V1';
+    const TAB_INSTANCE_ID = 'TAB-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+
+    // 1. SINGLE-USER SESSION LOCK
+    function getActiveLocks() {
+      try { return JSON.parse(localStorage.getItem(ACTIVE_SESSIONS_KEY) || '{}'); }
+      catch (e) { return {}; }
+    }
+
+    function setActiveLocks(locks) {
+      localStorage.setItem(ACTIVE_SESSIONS_KEY, JSON.stringify(locks));
+    }
+
+    function isAccountLockedByAnother(username) {
+      const locks = getActiveLocks();
+      const record = locks[username.toLowerCase()];
+      if (!record) return false;
+      const isFresh = (Date.now() - record.lastSeen) < 15000;
+      return isFresh && record.tabId !== TAB_INSTANCE_ID;
+    }
+
+    function claimAccountLock(username) {
+      const locks = getActiveLocks();
+      locks[username.toLowerCase()] = { tabId: TAB_INSTANCE_ID, lastSeen: Date.now() };
+      setActiveLocks(locks);
+    }
+
+    function releaseAccountLock(username) {
+      if (!username) return;
+      const locks = getActiveLocks();
+      const key = username.toLowerCase();
+      if (locks[key] && locks[key].tabId === TAB_INSTANCE_ID) {
+        delete locks[key];
+        setActiveLocks(locks);
+      }
+    }
+
+    // 2. 3-STRIKE BRUTE-FORCE LOGIN SHIELD
+    let failedLoginAttempts = 0;
+    let loginLockUntil = 0;
+
+    function checkBruteForceGuard() {
+      if (Date.now() < loginLockUntil) {
+        const secsLeft = Math.ceil((loginLockUntil - Date.now()) / 1000);
+        playTone('warn');
+        notify(`Security Lock: Too many failed attempts. Try again in ${secsLeft}s.`, 'error');
+        return false;
+      }
+      return true;
+    }
+
+    function recordFailedLogin(attemptedUser) {
+      failedLoginAttempts++;
+      if (failedLoginAttempts >= 3) {
+        loginLockUntil = Date.now() + 30000;
+        failedLoginAttempts = 0;
+        pushActivity(`Security alert: 3 failed login attempts on "${attemptedUser}"`, 'SECURITY');
+        saveState();
+        notify('3 failed attempts! Login locked for 30 seconds.', 'error');
+      }
+    }
+
+    const _origExecLogin = submitExecutiveLogin;
+    submitExecutiveLogin = function (e) {
+      e.preventDefault();
+      if (!checkBruteForceGuard()) return;
+      const u = document.getElementById('execUser').value.trim().toLowerCase();
+      if (isAccountLockedByAnother(u)) {
+        playTone('warn');
+        notify('Access Denied: This Executive ID is already active in another session!', 'error');
+        return;
+      }
+      _origExecLogin(e);
+      if (currentUser) {
+        failedLoginAttempts = 0;
+        claimAccountLock(currentUser.username);
+        resetAfkTimers();
+      } else {
+        recordFailedLogin(u);
+      }
+    };
+
+    const _origStaffLogin = submitStaffRoleLogin;
+    submitStaffRoleLogin = function (e) {
+      e.preventDefault();
+      if (!checkBruteForceGuard()) return;
+      const u = document.getElementById('staffLoginUser').value.trim().toLowerCase();
+      if (isAccountLockedByAnother(u)) {
+        playTone('warn');
+        notify('Access Denied: This ID is already logged in by another user!', 'error');
+        return;
+      }
+      _origStaffLogin(e);
+      if (currentUser) {
+        failedLoginAttempts = 0;
+        claimAccountLock(currentUser.username);
+        resetAfkTimers();
+      } else {
+        recordFailedLogin(u);
+      }
+    };
+
+    const _origSignOut = signOutWorkspace;
+    signOutWorkspace = function () {
+      clearAfkTimers();
+      if (currentUser) releaseAccountLock(currentUser.username);
+      _origSignOut();
+    };
+
+    window.addEventListener('beforeunload', () => {
+      if (currentUser) releaseAccountLock(currentUser.username);
+    });
+
+    setInterval(() => {
+      if (currentUser) claimAccountLock(currentUser.username);
+    }, 4000);
+
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === ACTIVE_SESSIONS_KEY && currentUser) {
+        const locks = getActiveLocks();
+        const myLock = locks[currentUser.username.toLowerCase()];
+        if (myLock && myLock.tabId !== TAB_INSTANCE_ID) {
+          clearAfkTimers();
+          currentUser = null;
+          document.getElementById('workspaceShell').classList.add('hidden');
+          document.getElementById('landingView').classList.remove('hidden');
+          notify('Session closed: Account opened elsewhere.', 'error');
+        }
+      }
+    });
+
+    // 3. 60-SECOND AFK INACTIVITY WARNING + 10-SECOND COUNTDOWN AUTO-LOGOUT
+    const AFK_IDLE_LIMIT_MS = 60000; // 60 seconds no touch/activity
+    const AFK_COUNTDOWN_SEC = 10;    // 10 seconds final countdown
+    let afkIdleTimeout = null;
+    let afkCountdownInterval = null;
+    let afkRemainingSec = AFK_COUNTDOWN_SEC;
+    let isAfkModalOpen = false;
+
+    function injectAfkWarningModal() {
+      if (document.getElementById('afkWarningModal')) return;
+      const modal = document.createElement('div');
+      modal.id = 'afkWarningModal';
+      modal.className = 'modal-backdrop hidden';
+      modal.style.zIndex = '150';
+      modal.innerHTML = `
+        <div class="modal-card animate-pop-blast" style="max-width:420px; text-align:center; border:2px solid #fbbf24;">
+          <div style="width:58px; height:58px; border-radius:18px; background:var(--amber-bg); color:var(--amber); border:1px solid #fde68a; display:flex; align-items:center; justify-content:center; margin:0 auto 12px; font-size:1.6rem;">
+            ⏳
+          </div>
+          <span class="badge badge-noanswer" style="margin-bottom:6px;">INACTIVITY DETECTED (60s AFK)</span>
+          <h3 style="font-size:1.25rem; font-weight:800; color:var(--text-main); margin-bottom:6px;">Are You Still Working?</h3>
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:14px;">
+            No screen activity detected for 60 seconds. To protect subscriber data, your session will automatically sign out in:
+          </p>
+          <div id="afkCountdownNumber" class="mono" style="font-size:2.6rem; font-weight:800; color:var(--rose); line-height:1; margin-bottom:16px;">
+            10s
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <button type="button" onclick="stayActiveFromAfk()" class="btn btn-primary" style="padding:12px;">
+              ✓ I'm Still Here
+            </button>
+            <button type="button" onclick="forceAfkLogoutNow()" class="btn btn-outline-danger" style="padding:12px;">
+              Sign Out Now
+            </button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+    }
+
+    function clearAfkTimers() {
+      clearTimeout(afkIdleTimeout);
+      clearInterval(afkCountdownInterval);
+      isAfkModalOpen = false;
+      const m = document.getElementById('afkWarningModal');
+      if (m) m.classList.add('hidden');
+    }
+
+    function startAfkCountdown() {
+      if (!currentUser || isAfkModalOpen) return;
+      injectAfkWarningModal();
+      isAfkModalOpen = true;
+      afkRemainingSec = AFK_COUNTDOWN_SEC;
+
+      const modal = document.getElementById('afkWarningModal');
+      const numEl = document.getElementById('afkCountdownNumber');
+      numEl.textContent = afkRemainingSec + 's';
+      modal.classList.remove('hidden');
+      playTone('warn');
+
+      afkCountdownInterval = setInterval(() => {
+        afkRemainingSec--;
+        if (numEl) numEl.textContent = afkRemainingSec + 's';
+        if (afkRemainingSec <= 3 && afkRemainingSec > 0) playTone('warn');
+
+        if (afkRemainingSec <= 0) {
+          forceAfkLogoutNow();
+        }
+      }, 1000);
+    }
+
+    function forceAfkLogoutNow() {
+      const loggedOutUser = currentUser ? currentUser.username : 'User';
+      clearAfkTimers();
+      if (currentUser) {
+        pushActivity(`Auto-logged out @${loggedOutUser} due to 60s AFK inactivity`, 'SECURITY');
+        saveState();
+        releaseAccountLock(loggedOutUser);
+        currentUser = null;
+      }
+      document.getElementById('workspaceShell').classList.add('hidden');
+      document.getElementById('landingView').classList.remove('hidden');
+      playTone('warn');
+      notify('Session timed out after 60s inactivity + 10s warning.', 'error');
+    }
+
+    function stayActiveFromAfk() {
+      playTone('celebrate');
+      clearAfkTimers();
+      resetAfkTimers();
+      notify('Session extended — welcome back!', 'success');
+    }
+
+    function resetAfkTimers() {
+      if (!currentUser || isAfkModalOpen) return;
+      clearTimeout(afkIdleTimeout);
+      afkIdleTimeout = setTimeout(startAfkCountdown, AFK_IDLE_LIMIT_MS);
+    }
+
+    // Listen to any touch, click, scroll, mouse move, or keypress
+    ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'].forEach(evtName => {
+      window.addEventListener(evtName, () => {
+        if (currentUser && !isAfkModalOpen) {
+          resetAfkTimers();
+        }
+      }, { passive: true });
+    });
+
+    // 4. CALLING STAFF ANTI-INSPECT & DATA COPY SHIELD
+    document.addEventListener('contextmenu', (e) => {
+      if (currentUser && currentUser.role === 'CALLER') {
+        e.preventDefault();
+        notify('Right-click is restricted in Calling Staff mode.', 'info');
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (currentUser && currentUser.role === 'CALLER') {
+        if (e.key === 'F12' || (e.ctrlKey && e.shiftKey && ['I', 'J', 'C'].includes(e.key.toUpperCase())) || (e.metaKey && e.altKey && ['I', 'J', 'C'].includes(e.key.toUpperCase()))) {
+          e.preventDefault();
+          notify('Developer inspection is disabled for Calling Staff.', 'error');
+        }
+      }
+    });
+
+    
+    
   </script>
 </body>
 </html>
