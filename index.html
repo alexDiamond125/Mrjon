@@ -4861,6 +4861,373 @@
       }
     });
 
+    // =====================================================================
+    // AUDIT TRAIL DELETE/CLEAR + LIVE OWNER CREDENTIAL MANAGER
+    // =====================================================================
+    const _origRenderAudit = renderAuditAndBackupPanel;
+    renderAuditAndBackupPanel = function () {
+      const container = document.getElementById('view-audit');
+      if (!container) return;
+      const isOwner = currentUser && currentUser.role === 'OWNER';
+
+      container.innerHTML = `
+        ${isOwner ? `
+          <div class="grid-2" style="align-items:start;">
+            <!-- Full System Backup & Audit Controls -->
+            <div class="ice-card" style="padding:22px; display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
+              <div>
+                <span class="badge badge-pending">DISASTER RECOVERY &amp; LOG CONTROL</span>
+                <h3 style="font-size:1.12rem; font-weight:800; margin-top:6px;">System Backup &amp; Audit Cleanup</h3>
+                <p style="font-size:0.79rem; color:var(--text-secondary); margin-top:4px;">
+                  Download or restore full CRM snapshots, or wipe security &amp; activity logs cleanly.
+                </p>
+              </div>
+              <div style="display:flex; flex-wrap:wrap; gap:8px;">
+                <button onclick="downloadFullJsonBackup()" class="btn btn-primary btn-sm">Download JSON Backup</button>
+                <label class="btn btn-ice btn-sm" style="cursor:pointer;">
+                  Restore JSON
+                  <input type="file" accept=".json" onchange="restoreFullJsonBackup(event)" class="hidden" />
+                </label>
+                <button onclick="clearAllAuditLogs()" class="btn btn-outline-danger btn-sm">Clear All Audit Logs</button>
+              </div>
+            </div>
+
+            <!-- Live Owner Credential Updater -->
+            <div class="ice-card" style="padding:22px;">
+              <span class="badge badge-confirmed">OWNER SECURITY CREDENTIALS</span>
+              <h3 style="font-size:1.12rem; font-weight:800; margin-top:6px; margin-bottom:12px;">Change Executive ID &amp; Password</h3>
+              <form onsubmit="updateOwnerCredentialsLive(event)" style="display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:end;">
+                <div>
+                  <label class="form-label">Owner Display Name</label>
+                  <input id="liveOwnerName" class="form-input" type="text" required value="${currentUser.name}" style="background:#ffffff;" />
+                </div>
+                <div>
+                  <label class="form-label">Owner Login ID</label>
+                  <input id="liveOwnerUser" class="form-input mono" type="text" required value="${currentUser.username}" style="background:#ffffff;" />
+                </div>
+                <div style="grid-column: 1 / -1;">
+                  <label class="form-label">New Security Password</label>
+                  <input id="liveOwnerPass" class="form-input mono" type="text" required value="${currentUser.password}" style="background:#ffffff;" />
+                </div>
+                <button type="submit" class="btn btn-emerald btn-sm" style="grid-column: 1 / -1; padding:11px;">
+                  Save New Owner Credentials
+                </button>
+              </form>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="white-card" style="overflow:hidden;">
+          <div style="padding:18px 20px; border-bottom:1px solid var(--border-subtle); display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;">
+            <div>
+              <h3 style="font-size:1.05rem; font-weight:800;">Governance Audit Trail</h3>
+              <p style="font-size:0.76rem; color:var(--text-muted);">Chronological record of sign-ins, uploads, credential updates &amp; confirmations</p>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="badge badge-pending mono">${state.auditTrail.length} Events</span>
+              ${isOwner && state.auditTrail.length > 0 ? `<button onclick="clearAllAuditLogs()" class="btn btn-outline-danger btn-sm">Delete All</button>` : ''}
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Actor &amp; Role</th>
+                  <th>Event Type</th>
+                  <th>Audit Description</th>
+                  ${isOwner ? `<th style="text-align:right;">Remove</th>` : ''}
+                </tr>
+              </thead>
+              <tbody>
+                ${state.auditTrail.length === 0
+                  ? `<tr><td colspan="${isOwner ? 5 : 4}" style="text-align:center; padding:30px; color:var(--text-muted);">No audit events logged.</td></tr>`
+                  : state.auditTrail.map((a, idx) => `
+                    <tr>
+                      <td class="mono" style="font-size:0.75rem; color:var(--text-muted);">${a.timestamp}</td>
+                      <td class="mono" style="font-size:0.76rem; font-weight:700; color:var(--primary);">${a.actor}</td>
+                      <td><span class="badge badge-pending">${a.action}</span></td>
+                      <td style="font-size:0.82rem; font-weight:600;">${a.detail}</td>
+                      ${isOwner ? `
+                        <td style="text-align:right;">
+                          <button onclick="deleteSingleAuditEvent(${idx})" class="btn btn-outline-danger btn-sm" style="padding:4px 9px;">Delete</button>
+                        </td>
+                      ` : ''}
+                    </tr>
+                  `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    };
+
+    function deleteSingleAuditEvent(index) {
+      if (!currentUser || currentUser.role !== 'OWNER') return;
+      playTone('warn');
+      state.auditTrail.splice(index, 1);
+      saveState();
+      renderAuditAndBackupPanel();
+      notify('Audit log entry deleted.', 'info');
+    }
+
+    function clearAllAuditLogs() {
+      if (!currentUser || currentUser.role !== 'OWNER') return;
+      playTone('warn');
+      state.auditTrail = [];
+      state.activityLog = [];
+      saveState();
+      renderAuditAndBackupPanel();
+      notify('All audit logs & activity feeds cleared.', 'success');
+    }
+
+    function updateOwnerCredentialsLive(e) {
+      e.preventDefault();
+      if (!currentUser || currentUser.role !== 'OWNER') return;
+      const newName = document.getElementById('liveOwnerName').value.trim();
+      const newUser = document.getElementById('liveOwnerUser').value.trim().toLowerCase().replace(/\s+/g, '');
+      const newPass = document.getElementById('liveOwnerPass').value.trim();
+
+      if (!newName || !newUser || !newPass) return;
+
+      const oldUser = currentUser.username;
+      if (typeof releaseAccountLock === 'function') releaseAccountLock(oldUser);
+
+      currentUser.name = newName;
+      currentUser.username = newUser;
+      currentUser.password = newPass;
+
+      // Prevent loadState() from overwriting custom live owner credentials with SITE_CONFIG defaults
+      SITE_CONFIG.ownerDisplayName = newName;
+      SITE_CONFIG.ownerUsername = newUser;
+      SITE_CONFIG.ownerPassword = newPass;
+
+      if (typeof claimAccountLock === 'function') claimAccountLock(newUser);
+      document.getElementById('sidebarUserFull').textContent = newName;
+      document.getElementById('sidebarUserSlug').textContent = '@' + newUser;
+
+      saveState();
+      playTone('celebrate');
+      renderAuditAndBackupPanel();
+      notify(`Owner credentials updated to @${newUser}!`, 'success');
+    }
+
+    // =====================================================================
+    // LIGHT-PINK LUXURY ACCENTS + VIP TAGGING + FLOOR BROADCAST + CALL TIMER
+    // =====================================================================
+    (function injectPinkLuxuryTheme() {
+      if (document.getElementById('pinkLuxuryPatchCss')) return;
+      const style = document.createElement('style');
+      style.id = 'pinkLuxuryPatchCss';
+      style.textContent = `
+        .btn-pink {
+          background: linear-gradient(135deg, #fdf2f8 0%, #fce7f3 100%);
+          color: #be185d;
+          border: 1px solid #fbcfe8;
+          box-shadow: 0 6px 16px -6px rgba(219, 39, 119, 0.22);
+        }
+        .btn-pink:hover {
+          background: #fce7f3;
+          border-color: #f472b6;
+          color: #9d174d;
+          transform: translateY(-1px);
+        }
+        .btn-pink-solid {
+          background: linear-gradient(135deg, #ec4899 0%, #db2777 100%);
+          color: #ffffff;
+          box-shadow: 0 10px 22px -6px rgba(219, 39, 119, 0.42);
+        }
+        .btn-pink-solid:hover {
+          background: #be185d;
+          transform: translateY(-1px);
+        }
+        .badge-pink {
+          background: #fdf2f8;
+          color: #be185d;
+          border: 1px solid #fbcfe8;
+        }
+        /* Upgrade secondary ice buttons & quick chips with subtle luxury light-pink accents */
+        .quick-chip {
+          background: #fdf2f8;
+          border-color: #fbcfe8;
+          color: #be185d;
+        }
+        .quick-chip:hover {
+          background: #fce7f3;
+          border-color: #f472b6;
+          color: #831843;
+        }
+        #ownerQuickActions .btn-ice,
+        .workspace-header .btn-ice {
+          background: #fdf2f8;
+          color: #be185d;
+          border-color: #fbcfe8;
+        }
+        #ownerQuickActions .btn-ice:hover,
+        .workspace-header .btn-ice:hover {
+          background: #fce7f3;
+          border-color: #f472b6;
+        }
+        .floor-ticker-bar {
+          background: linear-gradient(90deg, #fdf2f8 0%, #ebf3ff 50%, #fdf2f8 100%);
+          border-bottom: 1px solid #fbcfe8;
+          padding: 8px 18px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          font-size: 0.78rem;
+          font-weight: 700;
+          color: #9d174d;
+        }
+      `;
+      document.head.appendChild(style);
+    })();
+
+    // 1. LIVE FLOOR BROADCAST BANNER (OWNER -> ALL STAFF)
+    function renderFloorBroadcastBanner() {
+      const wsMain = document.querySelector('.workspace-main');
+      const header = document.querySelector('.workspace-header');
+      if (!wsMain || !header) return;
+
+      let bar = document.getElementById('floorBroadcastBar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'floorBroadcastBar';
+        bar.className = 'floor-ticker-bar';
+        wsMain.insertBefore(bar, header.nextSibling);
+      }
+
+      const msg = state.floorAnnouncement || 'Welcome to the Retention Floor — Focus on high-value callbacks & verified customer names!';
+      const isOwner = currentUser && currentUser.role === 'OWNER';
+
+      bar.innerHTML = `
+        <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+          <span class="badge badge-pink">FLOOR NOTICE</span>
+          <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${msg}</span>
+        </div>
+        ${isOwner ? `<button onclick="editFloorAnnouncement()" class="btn btn-pink btn-sm" style="padding:4px 10px; font-size:0.7rem;">Edit Notice</button>` : ''}
+      `;
+    }
+
+    function editFloorAnnouncement() {
+      if (!currentUser || currentUser.role !== 'OWNER') return;
+      const nextMsg = prompt('Enter live Floor Announcement for all Calling Staff & Managers:', state.floorAnnouncement || '');
+      if (nextMsg !== null) {
+        state.floorAnnouncement = nextMsg.trim();
+        pushActivity('Updated live Floor Broadcast Notice', 'BROADCAST');
+        saveState();
+        renderFloorBroadcastBanner();
+        playTone('celebrate');
+        notify('Live Floor Notice updated for all staff!', 'success');
+      }
+    }
+
+    // 2. VIP PRIORITY STAR TOGGLE ON ANY CONTACT
+    function toggleVipContact(leadId) {
+      const idx = state.contacts.findIndex(c => c.id === leadId);
+      if (idx === -1) return;
+      state.contacts[idx].isVip = !state.contacts[idx].isVip;
+      saveState();
+      playTone('click');
+      notify(state.contacts[idx].isVip ? 'Marked as ★ VIP Priority Lead!' : 'Removed VIP tag.', 'success');
+      if (currentTab === 'contacts') renderContactsTable();
+      else if (currentTab === 'dialer') renderPowerDialer();
+      else renderCategoryVault(currentTab);
+    }
+
+    // 3. POWER DIALER LIVE CALL TIMER + VIP BUTTON INJECTION
+    let callTimerInterval = null;
+    let callSecondsElapsed = 0;
+
+    function startDialerCallTimer() {
+      clearInterval(callTimerInterval);
+      callSecondsElapsed = 0;
+      const timerEl = document.getElementById('liveCallDurationPill');
+      if (timerEl) timerEl.textContent = '00:00';
+      callTimerInterval = setInterval(() => {
+        callSecondsElapsed++;
+        const mins = String(Math.floor(callSecondsElapsed / 60)).padStart(2, '0');
+        const secs = String(callSecondsElapsed % 60).padStart(2, '0');
+        const el = document.getElementById('liveCallDurationPill');
+        if (el) el.textContent = `${mins}:${secs}`;
+      }, 1000);
+    }
+
+    const _origRenderDialer = renderPowerDialer;
+    renderPowerDialer = function () {
+      _origRenderDialer();
+      if (!activeLeadId) return;
+      const lead = state.contacts.find(c => c.id === activeLeadId);
+      const topBar = document.querySelector('#dialerCardStage > div:first-child');
+      if (topBar && lead && !document.getElementById('liveCallDurationPill')) {
+        const rightGroup = topBar.querySelector('div');
+        if (rightGroup) {
+          const vipBtn = document.createElement('button');
+          vipBtn.type = 'button';
+          vipBtn.className = lead.isVip ? 'btn btn-pink-solid btn-sm' : 'btn btn-pink btn-sm';
+          vipBtn.style.padding = '4px 10px';
+          vipBtn.textContent = lead.isVip ? '★ VIP' : '☆ Mark VIP';
+          vipBtn.onclick = () => toggleVipContact(lead.id);
+
+          const timerBadge = document.createElement('span');
+          timerBadge.id = 'liveCallDurationPill';
+          timerBadge.className = 'badge badge-pink mono';
+          timerBadge.textContent = '00:00';
+
+          rightGroup.insertBefore(vipBtn, rightGroup.firstChild);
+          rightGroup.insertBefore(timerBadge, rightGroup.firstChild);
+        }
+      }
+      const callLink = document.querySelector('#dialerCardStage a[href^="tel:"]');
+      if (callLink) {
+        callLink.addEventListener('click', () => {
+          startDialerCallTimer();
+          notify('Live call timer started...', 'info');
+        });
+      }
+    };
+
+    // 4. ENHANCE CONTACTS TABLE WITH VIP STAR & LIGHT-PINK ACCENTS
+    const _origRenderContacts = renderContactsTable;
+    renderContactsTable = function () {
+      _origRenderContacts();
+      const rows = document.querySelectorAll('#contactsTableBody tr');
+      const q = (document.getElementById('searchContactsInput')?.value || '').toLowerCase();
+      const st = document.getElementById('filterStatusSelect')?.value || 'ALL';
+      const list = state.contacts.filter(c => {
+        const matchQ = c.phone.toLowerCase().includes(q) || c.name.toLowerCase().includes(q) || (c.assignedTo || '').toLowerCase().includes(q);
+        const matchSt = st === 'ALL' || c.status === st;
+        return matchQ && matchSt;
+      });
+
+      rows.forEach((tr, idx) => {
+        const c = list[idx];
+        if (!c) return;
+        const actionCell = tr.querySelector('td:last-child');
+        if (actionCell && !actionCell.querySelector('.vip-star-btn')) {
+          const starBtn = document.createElement('button');
+          starBtn.type = 'button';
+          starBtn.className = `vip-star-btn btn ${c.isVip ? 'btn-pink-solid' : 'btn-pink'} btn-sm`;
+          starBtn.style.padding = '5px 9px';
+          starBtn.style.marginRight = '5px';
+          starBtn.textContent = c.isVip ? '★ VIP' : '☆ VIP';
+          starBtn.onclick = () => toggleVipContact(c.id);
+          actionCell.insertBefore(starBtn, actionCell.firstChild);
+        }
+      });
+    };
+
+    // Hook Floor Broadcast into Workspace Entry
+    const _origEnterWs = enterAuthenticatedWorkspace;
+    enterAuthenticatedWorkspace = function () {
+      _origEnterWs();
+      renderFloorBroadcastBanner();
+    };
+
+
+
+
     
     
   </script>
